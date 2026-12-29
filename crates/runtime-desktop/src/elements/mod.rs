@@ -172,6 +172,30 @@ use crate::{
    notices,
 };
 
+/// Minimal layout metadata needed to observe container IDs and reserve
+/// workspace space on `app-body` during `Div::request_layout` even on builds
+/// where CSS paint locators are unavailable.
+struct LayoutBase {
+   layout: ElementLayout,
+   styles: ElementStyles,
+   gpui:   &'static GpuiLayout,
+   names:  path::Names,
+}
+
+impl LayoutBase {
+   /// The ID stack of `window`, unless it is null.
+   ///
+   /// # Safety
+   /// `window` is null or the live `Window` Discord is laying out or painting
+   /// in.
+   unsafe fn stack(&self, window: usize) -> Option<path::Stack<'_>> {
+      // SAFETY: forwarded from the caller.
+      (window != 0).then(|| unsafe {
+         path::Stack::of(window as *const u8, &self.layout.id_stack, &self.names)
+      })?
+   }
+}
+
 /// What the hooks need from the binary, found in `install`.
 struct Found {
    layout: ElementLayout,
@@ -197,6 +221,7 @@ impl Found {
    }
 }
 
+static LAYOUT_BASE: OnceLock<LayoutBase> = OnceLock::new();
 static FOUND: OnceLock<Found> = OnceLock::new();
 /// Why element rules are off for this run.
 static OFF: Mutex<Option<String>> = Mutex::new(None);
@@ -453,6 +478,24 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          Some("element rules need macOS on Apple silicon or x86-64 Linux or Windows".to_owned());
       return;
    }
+   let base = (|| {
+      let layout = crate::located::ELEMENT_LAYOUT.get(ix)?;
+      let styles = crate::located::ELEMENT_STYLES.get(ix)?;
+      let gpui = crate::gpui::layout().ok_or("GPUI layouts did not decode")?;
+      if !image.is_code(layout.div_layout) {
+         return Err(format!("{:#x} is not in Discord's code", layout.div_layout));
+      }
+      Ok::<_, String>(LayoutBase {
+         layout,
+         styles,
+         gpui,
+         names: path::Names::new(layout.names, image),
+      })
+   })();
+   if let Ok(base) = base {
+      log::info!("dock workspace: ready @ {:#x}", base.layout.div_layout);
+      let _ = LAYOUT_BASE.set(base);
+   }
    let found = (|| {
       let layout = crate::located::ELEMENT_LAYOUT.get(ix)?;
       Ok::<_, String>(Found {
@@ -516,6 +559,41 @@ fn measure_composer() -> bool {
    crate::composer::room::active() && supported()
 }
 
+/// Whether this build can reserve right-edge workspace space on `app-body` so
+/// docked sidebars displace Discord's content instead of overlapping it.
+pub fn can_reserve_dock() -> bool {
+   LAYOUT_BASE.get().is_some()
+}
+
+fn dock_reserving() -> bool {
+   can_reserve_dock() && crate::floating_panels::dock_reserve_width().is_some()
+}
+
+/// Ensures `Div::request_layout` is hooked on the UI thread whenever a docked
+/// right sidebar reserves workspace space (even if CSS paint rules are off).
+/// Returns whether the hook state changed.
+pub fn sync_dock() -> bool {
+   if FOUND.get().is_some() {
+      return false;
+   }
+   let Some(base) = LAYOUT_BASE.get() else {
+      return false;
+   };
+   let wanted = dock_reserving();
+   match layout::DIV.set(base.layout.div_layout, wanted) {
+      Ok(true) => {
+         let way = if wanted { "in" } else { "out" };
+         log::info!("dock workspace: div_layout {:#x} {way}", base.layout.div_layout);
+         true
+      },
+      Ok(false) => false,
+      Err(err) => {
+         log::warn!("dock workspace: div_layout hook failed: {err}");
+         false
+      },
+   }
+}
+
 /// Every hook, in the order of [`Found::targets`], and whether `sheet` needs
 /// it.
 fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
@@ -523,10 +601,16 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    let [glyph, picture, svg, quad] = &paint::HOOKS;
    let lens = lensing();
    let row = padding();
+   let dock = dock_reserving();
    [
       (
          &layout::DIV,
-         sheet.is_some_and(lays_out) || inspecting() || crate::edits::clicking() || lens || row,
+         sheet.is_some_and(lays_out)
+            || inspecting()
+            || crate::edits::clicking()
+            || lens
+            || row
+            || dock,
       ),
       // The request also reads the rem size, which painted `px` follow.
       (
@@ -552,6 +636,7 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
 /// hook comes out.
 fn sync(sheet: Option<&Sheet>) {
    let Some(found) = FOUND.get() else {
+      sync_dock();
       return;
    };
    let mut changed = Vec::new();
@@ -726,7 +811,7 @@ struct Flushed {
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
    /// Extra paints needed outside a theme.
-   paints:     (bool, bool, bool, bool, bool, bool),
+   paints:     (bool, bool, bool, bool, bool, bool, bool),
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -788,6 +873,7 @@ impl Flushed {
          measure_icons(),
          measure_composer(),
          voicing(),
+         dock_reserving(),
       );
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
       let padding = padding();

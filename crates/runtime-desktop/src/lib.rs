@@ -1464,6 +1464,10 @@ impl Platform for Desktop {
    }
 
    fn update_page(&self, id: u64, page: &PageSpec) {
+      modal::follow_tree_fields(id, &page.root);
+      if let Some(header) = &page.header {
+         modal::follow_tree_fields(modal::page_outside_modal(id), header);
+      }
       if floating_panels::holds(id) && floating_panels::update(id, page_modal(id, page, false)) {
          // A panel's header is its own tree, replaced beside the body.
          floating_panels::set_header(id, page_header(id, page));
