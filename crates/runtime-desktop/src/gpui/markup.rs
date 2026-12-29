@@ -11,6 +11,10 @@ use std::{
    ffi::c_void,
    mem::MaybeUninit,
    ptr,
+   sync::{
+      Mutex,
+      PoisonError,
+   },
 };
 
 use phoenix_runtime::markup::{
@@ -245,6 +249,7 @@ impl Painter<'_> {
             Span {
                item: Item::Text(text),
                style,
+               link: None,
             },
          ] = &line.spans[..]
          && style.is_plain()
@@ -314,19 +319,21 @@ impl Painter<'_> {
          Item::Text(text) => {
             pieces.extend(words(text).filter_map(|word| self.text(word, &look, false)));
          },
-         Item::Mention(mention) => pieces.extend(self.mention(prepared, *mention, &look, spoiler)),
+         Item::Mention(mention) => {
+            pieces.extend(self.mention(prepared, *mention, &look, spoiler, (line, n)));
+         },
          Item::Time { secs, style } => {
             let shown = crate::markup::clock().format(*secs, *style, crate::markup::now());
             let bg = self.palette.code_bg;
             pieces.extend(self.pill(&shown, &look, look.color, bg, spoiler));
          },
          Item::Command(name) => {
-            let (fg, bg) = (self.palette.mention_fg, self.palette.mention_bg);
-            pieces.extend(self.pill(&format!("/{name}"), &look, fg, bg, spoiler));
+            let id = format!("sb-mk-c-{}-{line}-{n}", self.message);
+            pieces.extend(self.mention_pill(&format!("/{name}"), &look, spoiler, &id));
          },
          Item::Page(name) => {
-            let (fg, bg) = (self.palette.mention_fg, self.palette.mention_bg);
-            pieces.extend(self.pill(name, &look, fg, bg, spoiler));
+            let id = format!("sb-mk-p-{}-{line}-{n}", self.message);
+            pieces.extend(self.mention_pill(name, &look, spoiler, &id));
          },
          Item::Emoji(emoji) => {
             let px = if jumbo { JUMBO_PX } else { EMOJI_PX };
@@ -363,13 +370,78 @@ impl Painter<'_> {
             }
          },
       }
-      for mut piece in pieces {
+      let link_index = span
+         .link
+         .as_deref()
+         .filter(|url| !matches!(spoiler, Some((_, false))) && is_supported_link(url))
+         .and_then(intern_link_url);
+      for (pi, mut piece) in pieces.into_iter().enumerate() {
+         if let Some(idx) = link_index {
+            self.link_box(&mut piece, idx, (line, n, pi));
+         }
          if let Some((key, open)) = spoiler {
-            self.spoiler_box(&mut piece, key, open);
+            self.spoiler_box(&mut piece, key, open, pi);
          }
          row = b.push_div(row, piece);
       }
       row
+   }
+
+   /// A standard mention-colored pill with Discord's blurple hover highlight.
+   fn mention_pill(
+      &self,
+      label: &str,
+      look: &Look,
+      spoiler: Option<(u64, bool)>,
+      id: &str,
+   ) -> Option<RawDiv> {
+      let mut pill =
+         self.pill(label, look, self.palette.mention_fg, self.palette.mention_bg, spoiler)?;
+      if !matches!(spoiler, Some((_, false))) {
+         self.mention_hover(&mut pill, id, None);
+      }
+      Some(pill)
+   }
+
+   /// Applies Discord's native hover highlight to a mention/command/page pill:
+   /// solid blurple with white text for standard mentions, or a deeper tint for
+   /// custom-colored roles.
+   fn mention_hover(&self, pill: &mut RawDiv, id: &str, role_hsla: Option<[f32; 4]>) {
+      #[cfg(x86_desktop)]
+      if super::supports_hover_style() {
+         let (bg, text) = role_hsla.map_or(
+            (self.palette.mention_hover_bg, Some(self.palette.mention_hover_fg)),
+            |hsla| ([hsla[0], hsla[1], hsla[2], 0.30], None),
+         );
+         super::hover_style(pill, id, |s| {
+            s.solid_background(bg);
+            if let Some(fg) = text {
+               s.hsla(s.at.text_color, fg);
+            }
+         });
+      }
+      #[cfg(not(x86_desktop))]
+      let _ = (pill, id, role_hsla);
+   }
+
+   /// Attaches a click handler to `piece` that opens interned URL `idx`.
+   fn link_box(&self, piece: &mut RawDiv, idx: usize, (line, n, pi): (usize, usize, usize)) {
+      static LINK_PRESS: RcFnVtbl = RcFnVtbl::zst(link_press as *const c_void);
+      self.b.style_div(piece, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
+      #[cfg(x86_desktop)]
+      if super::supports_hover_style() {
+         let id = format!("sb-mk-l-{}-{line}-{n}-{pi}", self.message);
+         super::hover_style(piece, &id, |s| {
+            if let Some(underline) = s.at.underline {
+               s.text_line(underline, 1.0);
+            }
+         });
+      }
+      #[cfg(not(x86_desktop))]
+      let _ = (line, n, pi);
+      crate::floating_panels::leave_press_to_control(piece);
+      let data = ptr::with_exposed_provenance_mut::<u8>(idx);
+      crate::modal::listen_mouse_down(piece, data, &LINK_PRESS);
    }
 
    /// `mention` as a pill, which opens a user's profile on a press.
@@ -379,30 +451,48 @@ impl Painter<'_> {
       mention: Mention,
       look: &Look,
       spoiler: Option<(u64, bool)>,
+      (line, n): (usize, usize),
    ) -> Option<RawDiv> {
-      static PRESS: RcFnVtbl = RcFnVtbl::zst(mention_press as *const c_void);
+      static USER_PRESS: RcFnVtbl = RcFnVtbl::zst(mention_press as *const c_void);
+      static CHANNEL_PRESS: RcFnVtbl = RcFnVtbl::zst(channel_press as *const c_void);
       let label = prepared.names.label(mention);
-      let (fg, bg) = prepared.names.color(mention).map_or(
+      let role_hsla = prepared
+         .names
+         .color(mention)
+         .map(|rgb| argb_to_hsla(0xFF00_0000 | rgb));
+      let (fg, bg) = role_hsla.map_or(
          (self.palette.mention_fg, self.palette.mention_bg),
-         |rgb| {
-            let hsla = argb_to_hsla(0xFF00_0000 | rgb);
-            (hsla, [hsla[0], hsla[1], hsla[2], 0.1])
-         },
+         |hsla| (hsla, [hsla[0], hsla[1], hsla[2], 0.14]),
       );
       let mut pill = self.pill(&label, look, fg, bg, spoiler)?;
-      if let Mention::User(id) = mention
-         && !matches!(spoiler, Some((_, false)))
-      {
-         self.b.style_div(&mut pill, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
-         let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(id).unwrap_or(1));
-         crate::modal::listen_mouse_down(&mut pill, data, &PRESS);
+      if !matches!(spoiler, Some((_, false))) {
+         self.mention_hover(
+            &mut pill,
+            &format!("sb-mk-m-{}-{line}-{n}", self.message),
+            role_hsla,
+         );
+         match mention {
+            Mention::User(id) => {
+               self.b.style_div(&mut pill, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
+               crate::floating_panels::leave_press_to_control(&mut pill);
+               let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(id).unwrap_or(1));
+               crate::modal::listen_mouse_down(&mut pill, data, &USER_PRESS);
+            },
+            Mention::Channel(id) => {
+               self.b.style_div(&mut pill, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
+               crate::floating_panels::leave_press_to_control(&mut pill);
+               let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(id).unwrap_or(1));
+               crate::modal::listen_mouse_down(&mut pill, data, &CHANNEL_PRESS);
+            },
+            _ => {},
+         }
       }
       Some(pill)
    }
 
    /// Draws `piece` inside a spoiler: a box hiding it until pressed, then a
    /// faint one behind it.
-   fn spoiler_box(&self, piece: &mut RawDiv, key: u64, open: bool) {
+   fn spoiler_box(&self, piece: &mut RawDiv, key: u64, open: bool, pi: usize) {
       static PRESS: RcFnVtbl = RcFnVtbl::zst(spoiler_press as *const c_void);
       let bg = if open {
          self.palette.spoiler_revealed
@@ -417,6 +507,16 @@ impl Painter<'_> {
          }
       });
       if !open {
+         #[cfg(x86_desktop)]
+         if super::supports_hover_style() {
+            let hover_bg = self.palette.spoiler_hidden_hover;
+            super::hover_style(piece, &format!("sb-mk-s-{key}-{pi}"), |s| {
+               s.solid_background(hover_bg);
+            });
+         }
+         #[cfg(not(x86_desktop))]
+         let _ = pi;
+         crate::floating_panels::leave_press_to_control(piece);
          let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(key).unwrap_or(1));
          crate::modal::listen_mouse_down(piece, data, &PRESS);
       }
@@ -503,6 +603,71 @@ unsafe fn spoiler_press(
       if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
          crate::markup::reveal(data.addr() as u64);
          crate::accessories::redraw();
+      }
+   });
+}
+
+const LINK_POOL_LIMIT: usize = 2048;
+static LINK_URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn is_supported_link(url: &str) -> bool {
+   url.starts_with("https://") || url.starts_with("http://") || url.starts_with("discord://")
+}
+
+/// Deduplicates clickable markup link URLs into a stable 1-based index so
+/// repeated frames never allocate new listener payloads.
+fn intern_link_url(url: &str) -> Option<usize> {
+   let mut pool = LINK_URLS.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(pos) = pool.iter().position(|existing| existing == url) {
+      return Some(pos + 1);
+   }
+   if pool.len() >= LINK_POOL_LIMIT {
+      return None;
+   }
+   pool.push(url.to_owned());
+   Some(pool.len())
+}
+
+fn lookup_link_url(index: usize) -> Option<String> {
+   let pos = index.checked_sub(1)?;
+   LINK_URLS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .get(pos)
+      .cloned()
+}
+
+/// Rust ABI like the `Fn::call` slot it fills, see `gpui::element_press`.
+unsafe fn link_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_BUBBLE
+         && crate::modal::hovered(hitbox, window)
+         && let Some(url) = lookup_link_url(data.addr())
+      {
+         crate::open_external_url(url);
+      }
+   });
+}
+
+/// Rust ABI like the `Fn::call` slot it fills, see `gpui::element_press`.
+unsafe fn channel_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
+         crate::open_channel(data.addr() as u64);
       }
    });
 }
