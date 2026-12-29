@@ -633,6 +633,15 @@ fn check(
                      format!("slot +{:#x}, initializer {init}", hover.slot)
                   })
             });
+            checks.report("hitbox behavior", || {
+               gpui
+                  .as_ref()
+                  .ok()
+                  .zip(layouts.as_ref().ok())
+                  .ok_or_else(|| "needs the GPUI builders and layouts".to_owned())
+                  .and_then(|(gpui, layout)| locate::gpui::hitbox_behavior(ix, gpui, layout))
+                  .map(|offset| format!("+{offset:#x}"))
+            });
             checks.report("img builders", || {
                layouts
                   .as_ref()
