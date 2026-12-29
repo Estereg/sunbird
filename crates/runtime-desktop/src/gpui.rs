@@ -534,6 +534,8 @@ struct GpuiSymbols {
    /// inlined.
    #[cfg(x86_desktop)]
    hover_style:      Option<(usize, Option<StyleDefaultFn>)>,
+   /// `Interactivity` offset of `gpui::HitboxBehavior`.
+   hitbox_behavior:  Option<usize>,
    layout:           GpuiLayout,
 }
 
@@ -1141,21 +1143,14 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
       Ok((callable, layout, gpui.div_into_any))
    });
    #[cfg(x86_desktop)]
-   let hover_style = found.as_ref().ok().and_then(|(gpui, layout, _)| {
-      match crate::located::get("gpui::hover_style", || locate::gpui::hover_style(ix, gpui, layout)) {
-         Ok(hover) => {
-            // SAFETY: the locator found the constructor with its return slot first.
-            let init = hover
-               .default
-               .map(|init| unsafe { std::mem::transmute::<usize, StyleDefaultFn>(init) });
-            Some((hover.slot, init))
-         },
-         Err(err) => {
-            log::warn!("desktop gpui: {err}, leaving hover styling off");
-            None
-         },
-      }
-   });
+   let hover_style = found
+      .as_ref()
+      .ok()
+      .and_then(|(gpui, layout, _)| locate_hover_style(ix, gpui, layout));
+   let hitbox_behavior = found
+      .as_ref()
+      .ok()
+      .and_then(|(gpui, layout, _)| locate_hitbox_behavior(ix, gpui, layout));
    let (
       Gpui {
          caller_loc,
@@ -1211,6 +1206,7 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
          alloc_or_oom:     std::mem::transmute::<usize, AllocOrOomFn>(alloc_or_oom),
          #[cfg(x86_desktop)]
          hover_style,
+         hitbox_behavior,
          layout:           found_layout,
       }
    };
@@ -1222,6 +1218,43 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
    );
    log::info!("desktop gpui: {found_layout:x?}");
    true
+}
+
+#[cfg(x86_desktop)]
+fn locate_hover_style(
+   ix: &crate::located::LazyIndex<'_>,
+   gpui: &Gpui,
+   layout: &GpuiLayout,
+) -> Option<(usize, Option<StyleDefaultFn>)> {
+   match crate::located::get("gpui::hover_style", || locate::gpui::hover_style(ix, gpui, layout)) {
+      Ok(hover) => {
+         // SAFETY: the locator found the constructor with its return slot first.
+         let init = hover
+            .default
+            .map(|init| unsafe { std::mem::transmute::<usize, StyleDefaultFn>(init) });
+         Some((hover.slot, init))
+      },
+      Err(err) => {
+         log::warn!("desktop gpui: {err}, leaving hover styling off");
+         None
+      },
+   }
+}
+
+fn locate_hitbox_behavior(
+   ix: &crate::located::LazyIndex<'_>,
+   gpui: &Gpui,
+   layout: &GpuiLayout,
+) -> Option<usize> {
+   match crate::located::get("gpui::hitbox_behavior", || {
+      locate::gpui::hitbox_behavior(ix, gpui, layout)
+   }) {
+      Ok(offset) => Some(offset),
+      Err(err) => {
+         log::warn!("desktop gpui: {err}, leaving mouse occlusion off");
+         None
+      },
+   }
 }
 
 /// `div.f(..)` for a `Div` builder taking and returning it by value.
@@ -2022,6 +2055,37 @@ pub fn hover_style(div: &mut RawDiv, id: &str, f: impl FnOnce(&Style)) -> bool {
       }
       f(&Style { ptr: hover, at: &sym.layout.style });
       slot.write_unaligned(hover);
+   }
+   true
+}
+
+/// `gpui::HitboxBehavior::BlockMouse`: stops GPUI's hit test at this div so
+/// hover, scroll, cursor, and mouse events never reach elements drawn behind it.
+const HITBOX_BLOCK_MOUSE: u8 = 1;
+
+/// Marks `div`'s hitbox as occluding (`Div::occlude` /
+/// `HitboxBehavior::BlockMouse`), keeping hover, scroll, and clicks from
+/// passing through to elements underneath while still letting `div` and its
+/// children receive events normally.
+pub fn occlude_mouse(div: &mut RawDiv) -> bool {
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   let Some(offset) = sym.hitbox_behavior else {
+      return false;
+   };
+   // SAFETY: the live Div owns its boxed Interactivity at `div.interactivity`,
+   // and `hitbox_behavior` was located within `interactivity_size`.
+   unsafe {
+      let inter = div
+         .as_mut_ptr()
+         .add(sym.layout.div.interactivity)
+         .cast::<*mut u8>()
+         .read_unaligned();
+      if inter.is_null() {
+         return false;
+      }
+      inter.add(offset).write(HITBOX_BLOCK_MOUSE);
    }
    true
 }
