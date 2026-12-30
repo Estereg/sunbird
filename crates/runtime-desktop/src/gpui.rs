@@ -2292,9 +2292,11 @@ pub fn text_line(
 }
 
 /// `prepared` drawn like a message's text, in Discord's text color.
-pub fn markup_div(prepared: &crate::markup::Prepared) -> Option<RawDiv> {
+/// `scope` must uniquely identify the rendered markup container so hover IDs
+/// stay independent across sibling markup blocks.
+pub fn markup_div(prepared: &crate::markup::Prepared, scope: &str) -> Option<RawDiv> {
    let b = Builder::new(SYMBOLS.get()?);
-   Some(markup::draw(&b, prepared, 0, Some(crate::markup::palette().text)))
+   Some(markup::draw(&b, prepared, 0, scope, Some(crate::markup::palette().text)))
 }
 
 pub fn write_any(div: RawDiv, sret: *mut RawAnyElement) {
@@ -2473,7 +2475,7 @@ pub fn wrap_with_accessories(
    }
 
    // The timestamp leaves room for one icon. Text needs its own line.
-   let hovered = mark_layer(&b, marks);
+   let hovered = mark_layer(&b, message, marks);
    let under = header
       .iter()
       .chain(marks.iter().filter(|mark| under_content(mark, hovered.is_some())))
@@ -2495,12 +2497,13 @@ pub fn wrap_with_accessories(
       if !under.is_empty() {
          acc_box = b.push_div(acc_box, inline_row(&b, &under, 12.0));
       }
-      for line in lines {
+      for (acc_idx, line) in lines.iter().enumerate() {
          let hsla = line.color.map_or(muted, argb_to_hsla);
+         let scope = format!("m-{message}-{acc_idx}");
          let markup = line
             .markup
             .as_ref()
-            .map(|markup| markup::draw(&b, markup, message, line.color.map(argb_to_hsla)));
+            .map(|markup| markup::draw(&b, markup, message, &scope, line.color.map(argb_to_hsla)));
          if line.owner.is_some()
             && let Some(icons) = icon_row(&b, &line.icons, hsla, 12.0)
          {
@@ -2562,7 +2565,7 @@ const fn under_content(mark: &Piece, hovered: bool) -> bool {
 
 /// A single icon to the left of the timestamp on rows without a header.
 #[cfg(x86_desktop)]
-fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
+fn mark_layer(b: &Builder, message: u64, marks: &[Piece]) -> Option<RawDiv> {
    /// Set once a layer took no hover style, after which none is tried.
    static BROKEN: OnceLock<()> = OnceLock::new();
 
@@ -2582,7 +2585,9 @@ fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
       s.length(s.at.padding[0], gpui_rems(MARK_TOP));
       s.float(s.at.opacity, 0.0);
    });
-   if !hover_style(&mut layer, "sunbird-message-mark", |s| s.float(s.at.opacity, 1.0)) {
+   if !hover_style(&mut layer, &format!("sunbird-message-mark-{message}"), |s| {
+      s.float(s.at.opacity, 1.0);
+   }) {
       // ponytail: leaks this Div, then stops trying.
       let _ = BROKEN.set(());
       log::warn!("message marks: no native hover style, so they draw under the content");
@@ -2593,7 +2598,7 @@ fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
 }
 
 #[cfg(not(x86_desktop))]
-const fn mark_layer(_b: &Builder, _marks: &[Piece]) -> Option<RawDiv> {
+const fn mark_layer(_b: &Builder, _message: u64, _marks: &[Piece]) -> Option<RawDiv> {
    None
 }
 

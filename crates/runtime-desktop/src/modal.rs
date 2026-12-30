@@ -4484,7 +4484,13 @@ unsafe fn image_press(
 
 /// A plugin's image from `url`, `width` by `height` pixels. When `clickable`
 /// is true and `url` is HTTPS, pressing it opens Discord's native media viewer.
-fn image_div(url: &str, width: u32, height: u32, clickable: bool) -> Option<RawDiv> {
+fn image_div(
+   url: &str,
+   width: u32,
+   height: u32,
+   clickable: bool,
+   scope: Option<&str>,
+) -> Option<RawDiv> {
    let px = |len: u32| f32::from(u16::try_from(len).unwrap_or(u16::MAX));
    let radius = match url.strip_prefix("https://cdn.discordapp.com/") {
       Some(path) if width == height && path.starts_with("icons/") => px(width) * 0.3,
@@ -4505,10 +4511,13 @@ fn image_div(url: &str, width: u32, height: u32, clickable: bool) -> Option<RawD
       gpui::pointing(&mut wrap);
       #[cfg(x86_desktop)]
       if gpui::supports_hover_style() {
-         gpui::hover_style(&mut wrap, &format!("sb-img-{idx}"), |s| {
+         let hid = scope.map_or_else(|| format!("sb-img-{idx}"), |s| format!("sb-img-{s}"));
+         gpui::hover_style(&mut wrap, &hid, |s| {
             s.float(s.at.opacity, 0.88);
          });
       }
+      #[cfg(not(x86_desktop))]
+      let _ = scope;
       crate::floating_panels::leave_press_to_control(&mut wrap);
       let data = ptr::with_exposed_provenance_mut::<u8>(idx);
       let _ = listen_mouse_down(&mut wrap, data, &IMAGE_PRESS_VTBL);
@@ -6023,8 +6032,10 @@ impl Tree<'_> {
             });
             Some(line)
          },
-         PageKind::Icon(IconSpec::Url(url)) => image_div(url, 20, 20, false),
-         PageKind::Image { url, width, height } => image_div(url, *width, *height, true),
+         PageKind::Icon(IconSpec::Url(url)) => image_div(url, 20, 20, false, None),
+         PageKind::Image { url, width, height } => {
+            image_div(url, *width, *height, true, Some(&self.id(node)))
+         },
          PageKind::Select { entries, selected } => self.select(node, entries, selected.as_deref()),
          PageKind::Tabs { entries, selected } => self.tabs(node, entries, selected.as_deref()),
          PageKind::Panes { width, height } => self.panes(node, *width, *height),
@@ -6085,7 +6096,9 @@ impl Tree<'_> {
          },
          #[cfg(x86_desktop)]
          PageKind::HoverRow => self.hover_row(node),
-         PageKind::Markup(text) => gpui::markup_div(&*crate::markup::prepare_dialog(text)?),
+         PageKind::Markup(text) => {
+            gpui::markup_div(&*crate::markup::prepare_dialog(text)?, &self.id(node))
+         },
          PageKind::ServerIcon { guild, size } => crate::server_icon::div(*guild, *size),
          PageKind::Slider {
             min,

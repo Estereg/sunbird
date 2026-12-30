@@ -133,15 +133,19 @@ struct Painter<'a> {
    b:       &'a Builder,
    palette: Palette,
    message: u64,
+   scope:   &'a str,
    base:    [f32; 4],
 }
 
 /// `prepared` as a column of lines, its text in `base` (or Discord's muted
-/// text) where markdown sets no other.
+/// text) where markdown sets no other. `scope` uniquely identifies the host
+/// container (for example a page node or message accessory index) so GPUI
+/// hover IDs never collide across sibling markup blocks.
 pub(super) fn draw(
    b: &Builder,
    prepared: &Prepared,
    message: u64,
+   scope: &str,
    base: Option<[f32; 4]>,
 ) -> RawDiv {
    let palette = crate::markup::palette();
@@ -149,6 +153,7 @@ pub(super) fn draw(
       b,
       palette,
       message,
+      scope,
       base: base.unwrap_or(palette.muted),
    };
    let mut column = b.v_stack(2.0);
@@ -328,11 +333,11 @@ impl Painter<'_> {
             pieces.extend(self.pill(&shown, &look, look.color, bg, spoiler));
          },
          Item::Command(name) => {
-            let id = format!("sb-mk-c-{}-{line}-{n}", self.message);
+            let id = format!("sb-mk-c-{}-{line}-{n}", self.scope);
             pieces.extend(self.mention_pill(&format!("/{name}"), &look, spoiler, &id));
          },
          Item::Page(name) => {
-            let id = format!("sb-mk-p-{}-{line}-{n}", self.message);
+            let id = format!("sb-mk-p-{}-{line}-{n}", self.scope);
             pieces.extend(self.mention_pill(name, &look, spoiler, &id));
          },
          Item::Emoji(emoji) => {
@@ -430,7 +435,7 @@ impl Painter<'_> {
       self.b.style_div(piece, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
       #[cfg(x86_desktop)]
       if super::supports_hover_style() {
-         let id = format!("sb-mk-l-{}-{line}-{n}-{pi}", self.message);
+         let id = format!("sb-mk-l-{}-{line}-{n}-{pi}", self.scope);
          super::hover_style(piece, &id, |s| {
             if let Some(underline) = s.at.underline {
                s.text_line(underline, 1.0);
@@ -468,7 +473,7 @@ impl Painter<'_> {
       if !matches!(spoiler, Some((_, false))) {
          self.mention_hover(
             &mut pill,
-            &format!("sb-mk-m-{}-{line}-{n}", self.message),
+            &format!("sb-mk-m-{}-{line}-{n}", self.scope),
             role_hsla,
          );
          match mention {
@@ -510,7 +515,7 @@ impl Painter<'_> {
          #[cfg(x86_desktop)]
          if super::supports_hover_style() {
             let hover_bg = self.palette.spoiler_hidden_hover;
-            super::hover_style(piece, &format!("sb-mk-s-{key}-{pi}"), |s| {
+            super::hover_style(piece, &format!("sb-mk-s-{}-{key}-{pi}", self.scope), |s| {
                s.solid_background(hover_bg);
             });
          }
