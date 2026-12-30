@@ -19,6 +19,107 @@ Sunbird runs on Android, iOS, Windows, Linux, and macOS. No root or Xposed is ne
 
 Phoenix is in early access, so today's installers also deal with its access gate and fast-changing builds. That is pre-release plumbing around the mod, not the point of Sunbird. Early access bugs and missing Phoenix features are not Sunbird bugs, and they are not worth reporting to Discord.
 
+## Patched Fork Notice (`Estereg/sunbird`)
+
+This repository (`Estereg/sunbird`) is a maintained fork of [sunbird-tools/sunbird](https://github.com/sunbird-tools/sunbird) carrying optional desktop runtime, binary locator, and markup enhancements for [Estereg/discord-mcp](https://github.com/Estereg/discord-mcp) and its `discord-mcp.wasm` plugin.
+
+- **Upstream Pull Request:** [sunbird-tools/sunbird#1129](https://github.com/sunbird-tools/sunbird/pull/1129) (submitted from branch [`desktop-docked-panels-markup-occlusion`](https://github.com/Estereg/sunbird/tree/desktop-docked-panels-markup-occlusion), rebased cleanly on upstream `main` commit `dd407768`).
+- **Recommendation:** Use this fork until [PR #1129](https://github.com/sunbird-tools/sunbird/pull/1129) is merged into upstream Sunbird and shipped in an official release. Once merged upstream, you can switch back to the official [sunbird-tools/sunbird](https://github.com/sunbird-tools/sunbird) releases.
+
+### Patches Included in This Fork
+
+| Patch Group | Files / Crates | What It Enables |
+| :--- | :--- | :--- |
+| **Desktop binary locators** | `crates/sigs`, `crates/sigscan` | Locates `Interactivity::hitbox_behavior` (prepaint and setter fallback, exposed in `sigscan check`) and enables the `settings_section` fallback across all desktop platforms when `privacy-loading` is absent. |
+| **GPUI mouse occlusion** | `crates/runtime-desktop` | Adds `gpui::occlude_mouse` (`HitboxBehavior::BlockMouse`) on floating/docked panels, modal scrims, popup menus, and toast banners so hover, wheel scroll, and click events do not leak to underlying Discord elements. |
+| **Clickable markup links, DM mentions, and native handoff** | `crates/runtime`, `crates/runtime-desktop` | Preserves `discord://` and web link targets on markup spans, resolves DM and group DM channel mentions with active server context, renders clickable links and `#channel` mentions with hover highlights, and routes `discord://` and `discord.com/channels\|users` URLs directly through Phoenix single-instance handoff. |
+| **Native composer theme sync** | `crates/runtime-desktop` | Mirrors Discord's chat composer tokens onto Mana `TextInput` and `TextArea` tokens while keeping native and Nitro gradients intact, and refreshes overlays and markup palettes on live theme switches. |
+| **Right-docked workspace sidebars and panel composer** | `crates/runtime`, `crates/runtime-desktop` | Adds full-height right-docked panels (`at: Some((-1.0, 0.0))`) that reserve `app-body` workspace margin and track live `app-title` height, left-edge horizontal resize dragging, flex-filling scroll containers (`max_height: None`), bare `Enter` submit (`PageEvent::Submitted` -> `UiEvent::Submit`) with `Shift+Enter` newline, monotonic `set-input` revision syncing so programmatic clears never fight live typing, and clickable plugin `Image` previews in Discord's media viewer. |
+
+### Installing and Building This Fork
+
+Clone this fork first:
+
+```sh
+git clone https://github.com/Estereg/sunbird.git
+cd sunbird
+```
+
+#### Prerequisites
+
+- **Desktop loader builds (`phoenix-loader`, `phoenix-inject`):** Rust stable toolchain (`rustup`, Cargo).
+- **Building Rust WASM plugins (`plugin-pack`):** The nightly toolchain and target pinned in [`plugins/rust-toolchain.toml`](plugins/rust-toolchain.toml) (`nightly-2026-11-20` with component `rust-src` and target `wasm32-unknown-unknown`, installed automatically by `rustup`).
+- **Discord Phoenix:** An existing Discord Phoenix installation set up via the official [Sunbird installer](#install) (or a standalone Discord Phoenix binary).
+
+#### Linux (x86-64 / arm64)
+
+1. Build the patched loader:
+
+   ```sh
+   cargo build --release -p phoenix-loader
+   ```
+
+2. Install the built `libphoenix.so` into Sunbird's loader path and disable automatic loader overwrites so the launcher keeps your fork build:
+
+   ```sh
+   mkdir -p "$HOME/.local/share/sunbird" "$HOME/.local/share/discord-phoenix/sunbird"
+   install -m 755 target/release/libphoenix.so "$HOME/.local/share/sunbird/libphoenix.so"
+   ```
+
+   Set `auto_update=false` in `$HOME/.local/share/discord-phoenix/sunbird/launcher.conf` (or disable **Auto-Update** in Discord Phoenix under **Settings -> Sunbird -> Updater**).
+
+3. Launch Discord Phoenix through your existing Sunbird launcher (`~/.local/share/sunbird/sunbird`), or directly via `LD_PRELOAD`:
+
+   ```sh
+   LD_PRELOAD="$PWD/target/release/libphoenix.so" /path/to/discord-phoenix
+   ```
+
+#### Windows 10 / 11 (x86-64 / arm64)
+
+1. Build the patched loader and injector:
+
+   ```powershell
+   cargo build --release -p phoenix-loader -p phoenix-inject
+   ```
+
+2. Install `target\release\phoenix.dll` into `%LOCALAPPDATA%\Sunbird\phoenix.dll` and disable **Auto-Update** in **Settings -> Sunbird -> Updater** (or set `auto_update=false` in `launcher.conf` inside Discord Phoenix's `sunbird` data folder) so the launcher does not replace it with an upstream binary.
+
+3. Alternatively, launch directly with the freshly built injector:
+
+   ```powershell
+   .\target\release\phoenix-inject.exe .\target\release\phoenix.dll
+   ```
+
+#### macOS (Apple Silicon / Intel)
+
+1. Build the patched loader (add `--target x86_64-apple-darwin` for Intel builds):
+
+   ```sh
+   cargo build --release -p phoenix-loader
+   ```
+
+2. Copy `target/release/libphoenix.dylib` to `$HOME/Library/Application Support/Sunbird/libphoenix.dylib` and set `auto_update=false` in `$HOME/Library/Application Support/libdiscord/sunbird/launcher.conf` (or disable **Auto-Update** in **Settings -> Sunbird -> Updater**).
+
+#### Building `discord-mcp.wasm` Against This Fork
+
+From a checkout of [Estereg/discord-mcp](https://github.com/Estereg/discord-mcp):
+
+```sh
+SUNBIRD_REPO=/path/to/sunbird ./scripts/build-plugin.sh --install
+```
+
+On Windows:
+
+```powershell
+.\scripts\build-plugin.ps1 -SunbirdRepo C:\path\to\sunbird -Install
+```
+
+### Fork Compatibility and Verification
+
+- **Verified live:** Linux x86-64 (CachyOS Linux, kernel 7.4.0) with Discord Phoenix `2.0.20261217224052.117+g673638e` (build date `2026-12-17`). `sigscan check` verified `hitbox behavior +0x4ef` and `settings section 0xafe6791`, `cargo clippy --workspace --all-targets -- -D warnings` passed with zero warnings, and 522 workspace unit tests passed across `phoenix-runtime`, `phoenix-runtime-desktop`, `phoenix-sigs`, and `phoenix-ui-desktop`.
+- **Desktop targets:** Code follows Sunbird's platform `#[cfg]` gates (`x86_desktop`, `arm64_desktop`, and desktop OS targets) and upstream pinned Discord builds in [`web/discord.json`](web/discord.json). Windows and macOS loaders have not been run live locally yet.
+- **Plugin compatibility:** No `wit/` interface files were broken. All 21 WIT interfaces imported by `discord-mcp.wasm` verify cleanly against `libphoenix.so`.
+
 ## Install
 
 Open [sunbird.tools](https://sunbird.tools/) and pick your platform. The install method differs because Phoenix is packaged differently on each one:
