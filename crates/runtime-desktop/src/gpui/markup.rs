@@ -274,13 +274,78 @@ impl Painter<'_> {
             row = b.push_div(row, marker);
          }
       }
-      for (n, span) in line.spans.iter().enumerate() {
-         row = self.span(prepared, span, &look, jumbo, (at, n), row);
+      let mut n = 0;
+      while n < line.spans.len() {
+         if let Some(url) = self.clickable_link(prepared, &line.spans[n], at, n) {
+            let mut end = n + 1;
+            while end < line.spans.len()
+               && self.clickable_link(prepared, &line.spans[end], at, end) == Some(url)
+            {
+               end += 1;
+            }
+            if let Some(idx) = intern_link_url(url) {
+               let group = &line.spans[n..end];
+               if let [single] = group
+                  && let Item::Text(text) = &single.item
+                  && !single.style.has(Marks::CODE)
+                  && !single.style.has(Marks::SPOILER)
+               {
+                  let span_look = look.marked(single.style, &self.palette);
+                  let wrap = text.chars().count() > 48;
+                  if let Some(mut piece) = self.text(text, &span_look, wrap) {
+                     self.link_box(&mut piece, idx, (at, n));
+                     row = b.push_div(row, piece);
+                  }
+               } else {
+                  let mut link_group = b.raw_div();
+                  b.style_div(&mut link_group, |s| {
+                     s.set(s.at.display, 1);
+                     s.set(s.at.flex_wrap, FLEX_WRAP);
+                     s.set(s.at.align_items, ALIGN_CENTER);
+                  });
+                  for (offset, span) in group.iter().enumerate() {
+                     link_group =
+                        self.span(prepared, span, &look, jumbo, (at, n + offset), true, link_group);
+                  }
+                  self.link_box(&mut link_group, idx, (at, n));
+                  row = b.push_div(row, link_group);
+               }
+            } else {
+               for (offset, span) in line.spans[n..end].iter().enumerate() {
+                  row = self.span(prepared, span, &look, jumbo, (at, n + offset), false, row);
+               }
+            }
+            n = end;
+         } else {
+            row = self.span(prepared, &line.spans[n], &look, jumbo, (at, n), false, row);
+            n += 1;
+         }
       }
       Some(row)
    }
 
-   /// Adds `span` to `row`.
+   /// Returns the supported link target for `span` when it is clickable (not
+   /// hidden behind an unrevealed spoiler).
+   fn clickable_link<'b>(
+      &self,
+      prepared: &Prepared,
+      span: &'b Span,
+      line: usize,
+      n: usize,
+   ) -> Option<&'b str> {
+      let url = span.link.as_deref().filter(|u| is_supported_link(u))?;
+      if span.style.has(Marks::SPOILER) {
+         let key = prepared.spoiler_key(self.message, line, n);
+         if !crate::markup::revealed(key) {
+            return None;
+         }
+      }
+      Some(url)
+   }
+
+   /// Adds `span` to `row`. When `in_link` is true, the caller wraps the
+   /// entire link in one interactive container so all words/spans of a link
+   /// share one hover state and click target.
    fn span(
       &self,
       prepared: &Prepared,
@@ -288,6 +353,7 @@ impl Painter<'_> {
       line_look: &Look,
       jumbo: bool,
       (line, n): (usize, usize),
+      in_link: bool,
       mut row: RawDiv,
    ) -> RawDiv {
       let b = self.b;
@@ -320,16 +386,15 @@ impl Painter<'_> {
                pieces.push(code);
             }
          },
-         Item::Text(text) if spoiler.is_some() => pieces.extend(self.text(text, &look, false)),
+         Item::Text(text) if spoiler.is_some() || in_link => {
+            let wrap = in_link && spoiler.is_none() && text.chars().count() > 48;
+            pieces.extend(self.text(text, &look, wrap));
+         },
          Item::Text(text) => {
             pieces.extend(words(text).filter_map(|word| self.text(word, &look, false)));
          },
          Item::Mention(mention) => {
-            let linked = span
-               .link
-               .as_deref()
-               .is_some_and(is_supported_link);
-            pieces.extend(self.mention(prepared, *mention, &look, spoiler, (line, n), linked));
+            pieces.extend(self.mention(prepared, *mention, &look, spoiler, (line, n), in_link));
          },
          Item::Time { secs, style } => {
             let shown = crate::markup::clock().format(*secs, *style, crate::markup::now());
@@ -337,11 +402,11 @@ impl Painter<'_> {
             pieces.extend(self.pill(&shown, &look, look.color, bg, spoiler));
          },
          Item::Command(name) => {
-            let id = format!("sb-mk-c-{}-{line}-{n}", self.scope);
+            let id = format!("sb-mk-c-{}-{line}-{n}", scope_bucket(self.scope));
             pieces.extend(self.mention_pill(&format!("/{name}"), &look, spoiler, &id));
          },
          Item::Page(name) => {
-            let id = format!("sb-mk-p-{}-{line}-{n}", self.scope);
+            let id = format!("sb-mk-p-{}-{line}-{n}", scope_bucket(self.scope));
             pieces.extend(self.mention_pill(name, &look, spoiler, &id));
          },
          Item::Emoji(emoji) => {
@@ -379,15 +444,7 @@ impl Painter<'_> {
             }
          },
       }
-      let link_index = span
-         .link
-         .as_deref()
-         .filter(|url| !matches!(spoiler, Some((_, false))) && is_supported_link(url))
-         .and_then(intern_link_url);
       for (pi, mut piece) in pieces.into_iter().enumerate() {
-         if let Some(idx) = link_index {
-            self.link_box(&mut piece, idx, (line, n, pi));
-         }
          if let Some((key, open)) = spoiler {
             self.spoiler_box(&mut piece, key, open, pi);
          }
@@ -433,14 +490,15 @@ impl Painter<'_> {
       let _ = (pill, id, role_hsla);
    }
 
-   /// Attaches a click handler to `piece` that opens interned URL `idx`.
-   fn link_box(&self, piece: &mut RawDiv, idx: usize, (line, n, pi): (usize, usize, usize)) {
+   /// Attaches a click handler and unified hover underline to `piece` that
+   /// opens interned URL `idx`.
+   fn link_box(&self, piece: &mut RawDiv, idx: usize, (line, n): (usize, usize)) {
       static LINK_PRESS: RcFnVtbl = RcFnVtbl::zst(link_press as *const c_void);
       self.b.style_div(piece, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
       #[cfg(x86_desktop)]
       if super::supports_hover_style() {
          let bucket = scope_bucket(self.scope);
-         let id = format!("sb-mk-l-{bucket}-{line}-{n}-{pi}");
+         let id = format!("sb-mk-l-{bucket}-{line}-{n}");
          super::hover_style(piece, &id, |s| {
             if let Some(underline) = s.at.underline {
                s.text_line(underline, 1.0);
@@ -448,7 +506,7 @@ impl Painter<'_> {
          });
       }
       #[cfg(not(x86_desktop))]
-      let _ = (line, n, pi);
+      let _ = (line, n);
       crate::floating_panels::leave_press_to_control(piece);
       let data = ptr::with_exposed_provenance_mut::<u8>(idx);
       crate::modal::listen_mouse_down(piece, data, &LINK_PRESS);
@@ -524,9 +582,13 @@ impl Painter<'_> {
          #[cfg(x86_desktop)]
          if super::supports_hover_style() {
             let hover_bg = self.palette.spoiler_hidden_hover;
-            super::hover_style(piece, &format!("sb-mk-s-{}-{key}-{pi}", self.scope), |s| {
-               s.solid_background(hover_bg);
-            });
+            super::hover_style(
+               piece,
+               &format!("sb-mk-s-{}-{key}-{pi}", scope_bucket(self.scope)),
+               |s| {
+                  s.solid_background(hover_bg);
+               },
+            );
          }
          #[cfg(not(x86_desktop))]
          let _ = pi;
