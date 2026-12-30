@@ -2584,10 +2584,7 @@ pub enum PanelEnter {
 ///
 /// `window` and `app` are the live `&mut Window` and `&mut App` on the GPUI
 /// thread during key dispatch.
-#[cfg_attr(
-   not(any(x86_desktop, target_os = "macos")),
-   expect(dead_code, reason = "only the GPUI key dispatch hook intercepts panel Enter")
-)]
+#[cfg(any(x86_desktop, target_os = "macos"))]
 pub unsafe fn handle_panel_input_enter(
    window: *const c_void,
    app: *mut c_void,
@@ -3701,6 +3698,7 @@ unsafe fn field_ptr(app: *mut c_void, entity: &RawEntity) -> *mut c_void {
 }
 
 /// The editor owns focus. The containing `FieldState` holds its entity ID.
+#[cfg(any(x86_desktop, target_os = "macos"))]
 unsafe fn page_editor_focus(app: *mut c_void, entity: &RawEntity) -> Option<[u32; 2]> {
    let tf = FIELD_SYM.get()?;
    let editor_id = tf.layout.editor_id?;
@@ -4456,7 +4454,7 @@ fn intern_image_url(url: &str) -> Option<usize> {
 
 unsafe fn image_press(
    data: *const u8,
-   _event: *mut u8,
+   event: *mut u8,
    phase: u8,
    hitbox: *const c_void,
    window: *const c_void,
@@ -4464,6 +4462,9 @@ unsafe fn image_press(
 ) {
    let _ = std::panic::catch_unwind(|| {
       if phase != PHASE_BUBBLE || !hovered(hitbox, window) {
+         return;
+      }
+      if !crate::double_click::primary_press(event.cast()) {
          return;
       }
       let Some(pos) = data.addr().checked_sub(1) else {
@@ -4511,12 +4512,11 @@ fn image_div(
       gpui::pointing(&mut wrap);
       #[cfg(x86_desktop)]
       if gpui::supports_hover_style() {
-         let hid = scope.map_or_else(|| format!("sb-img-{idx}"), |s| format!("sb-img-{s}"));
+         let hid = format!("sb-img-{idx}");
          gpui::hover_style(&mut wrap, &hid, |s| {
             s.float(s.at.opacity, 0.88);
          });
       }
-      #[cfg(not(x86_desktop))]
       let _ = scope;
       crate::floating_panels::leave_press_to_control(&mut wrap);
       let data = ptr::with_exposed_provenance_mut::<u8>(idx);
@@ -7001,7 +7001,7 @@ fn thumb(
    #[cfg(x86_desktop)]
    if gpui::supports_hover_style() {
       let accent = crate::mana_theme::color_to_hsla(pal.accent, None);
-      gpui::hover_style(&mut div, &format!("sb-thumb-{action}"), |s| {
+      gpui::hover_style(&mut div, &format!("sb-thumb-{}", action % 64), |s| {
          s.solid_background(accent);
       });
    }

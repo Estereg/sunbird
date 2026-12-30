@@ -1449,10 +1449,16 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
       let repaint = radius_bits != state.flushed_radius_bits || elements || state.repaint;
       let patched_installed = state.installed == InstalledTheme::Sunbird;
       let need_input_sync = input_synced && state.installed != InstalledTheme::SyncedNative;
+      let leaving_synced_native = !input_synced && state.installed == InstalledTheme::SyncedNative;
       // Avoid replacing an unmodified theme on a no-op clear or a theme whose
       // custom variables matched zero Mana tokens and changed neither radius
       // nor element rules.
-      if hits == 0 && !patched_installed && !repaint && !need_input_sync {
+      if hits == 0
+         && !patched_installed
+         && !repaint
+         && !need_input_sync
+         && !leaving_synced_native
+      {
          refresh_palette_cache(hooks, &colors);
          state.flushed_radius_bits = radius_bits;
          state.active_colors = Some(colors);
@@ -2845,6 +2851,8 @@ pub(crate) mod tests {
          layout,
          gradient: None,
          dummy_colors: Box::new([0; COLORS / 8]),
+         #[cfg(any(x86_desktop, target_os = "macos"))]
+         raise_version: None,
       };
       let make_theme = |table: &[u32; 8]| {
          let mut words = [0_u64; 7];

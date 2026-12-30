@@ -195,8 +195,12 @@ fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
       (None, None) => {},
    }
    if !plugin.permissions.is_empty() {
-      let labels: Vec<_> = plugin.permissions.iter().map(|p| p.label()).collect();
-      meta.push(labels.join(" · "));
+      let labels = plugin
+         .permissions
+         .iter()
+         .map(|p| p.label())
+         .collect::<Vec<_>>();
+      meta.push(format!("Permissions: {}", labels.join(", ")));
    }
    let mut lines = Vec::new();
    if !meta.is_empty() {

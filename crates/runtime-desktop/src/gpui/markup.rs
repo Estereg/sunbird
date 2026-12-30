@@ -325,7 +325,11 @@ impl Painter<'_> {
             pieces.extend(words(text).filter_map(|word| self.text(word, &look, false)));
          },
          Item::Mention(mention) => {
-            pieces.extend(self.mention(prepared, *mention, &look, spoiler, (line, n)));
+            let linked = span
+               .link
+               .as_deref()
+               .is_some_and(is_supported_link);
+            pieces.extend(self.mention(prepared, *mention, &look, spoiler, (line, n), linked));
          },
          Item::Time { secs, style } => {
             let shown = crate::markup::clock().format(*secs, *style, crate::markup::now());
@@ -435,7 +439,8 @@ impl Painter<'_> {
       self.b.style_div(piece, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
       #[cfg(x86_desktop)]
       if super::supports_hover_style() {
-         let id = format!("sb-mk-l-{}-{line}-{n}-{pi}", self.scope);
+         let bucket = scope_bucket(self.scope);
+         let id = format!("sb-mk-l-{bucket}-{line}-{n}-{pi}");
          super::hover_style(piece, &id, |s| {
             if let Some(underline) = s.at.underline {
                s.text_line(underline, 1.0);
@@ -457,6 +462,7 @@ impl Painter<'_> {
       look: &Look,
       spoiler: Option<(u64, bool)>,
       (line, n): (usize, usize),
+      linked: bool,
    ) -> Option<RawDiv> {
       static USER_PRESS: RcFnVtbl = RcFnVtbl::zst(mention_press as *const c_void);
       static CHANNEL_PRESS: RcFnVtbl = RcFnVtbl::zst(channel_press as *const c_void);
@@ -471,25 +477,28 @@ impl Painter<'_> {
       );
       let mut pill = self.pill(&label, look, fg, bg, spoiler)?;
       if !matches!(spoiler, Some((_, false))) {
+         let bucket = scope_bucket(self.scope);
          self.mention_hover(
             &mut pill,
-            &format!("sb-mk-m-{}-{line}-{n}", self.scope),
+            &format!("sb-mk-m-{bucket}-{line}-{n}"),
             role_hsla,
          );
-         match mention {
-            Mention::User(id) => {
-               self.b.style_div(&mut pill, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
-               crate::floating_panels::leave_press_to_control(&mut pill);
-               let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(id).unwrap_or(1));
-               crate::modal::listen_mouse_down(&mut pill, data, &USER_PRESS);
-            },
-            Mention::Channel(id) => {
-               self.b.style_div(&mut pill, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
-               crate::floating_panels::leave_press_to_control(&mut pill);
-               let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(id).unwrap_or(1));
-               crate::modal::listen_mouse_down(&mut pill, data, &CHANNEL_PRESS);
-            },
-            _ => {},
+         if !linked {
+            match mention {
+               Mention::User(id) if id != 0 => {
+                  self.b.style_div(&mut pill, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
+                  crate::floating_panels::leave_press_to_control(&mut pill);
+                  let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(id).unwrap_or(1));
+                  crate::modal::listen_mouse_down(&mut pill, data, &USER_PRESS);
+               },
+               Mention::Channel(id) if id != 0 => {
+                  self.b.style_div(&mut pill, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
+                  crate::floating_panels::leave_press_to_control(&mut pill);
+                  let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(id).unwrap_or(1));
+                  crate::modal::listen_mouse_down(&mut pill, data, &CHANNEL_PRESS);
+               },
+               _ => {},
+            }
          }
       }
       Some(pill)
@@ -614,6 +623,15 @@ unsafe fn spoiler_press(
 
 const LINK_POOL_LIMIT: usize = 2048;
 static LINK_URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn scope_bucket(scope: &str) -> u8 {
+   let mut h: u32 = 2166136261;
+   for b in scope.bytes() {
+      h ^= u32::from(b);
+      h = h.wrapping_mul(16777619);
+   }
+   (h % 64) as u8
+}
 
 fn is_supported_link(url: &str) -> bool {
    url.starts_with("https://") || url.starts_with("http://") || url.starts_with("discord://")

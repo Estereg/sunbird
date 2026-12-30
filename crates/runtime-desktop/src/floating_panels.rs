@@ -136,7 +136,7 @@ struct Drawn {
 /// An active horizontal drag on a docked sidebar's left resize handle.
 struct ResizeDrag {
    panel:       u64,
-   grab_x:      f32,
+   grab:        phoenix_ui_desktop::Pointer,
    start_width: f32,
 }
 
@@ -232,11 +232,28 @@ fn dock_top() -> f32 {
    }
 }
 
-/// Computes the right-edge workspace width to reserve for the frontmost
-/// expanded docked sidebar, storing it atomically and returning whether it
+/// Maximum right-edge dock width shared across rendering, resizing, and
+/// workspace reservation.
+const DOCK_MAX_WIDTH: f32 = 1600.0;
+
+fn dock_width_bounds(chrome: &Chrome) -> (f32, f32) {
+   let max_w = chrome
+      .max_width
+      .unwrap_or(960.0)
+      .clamp(260.0, DOCK_MAX_WIDTH);
+   let min_w = chrome
+      .min_width
+      .unwrap_or_else(|| DOCK_MIN_WIDTH.min(max_w))
+      .clamp(260.0, max_w);
+   let win_cap = window_size().map_or(max_w, |(w, _)| (w - DOCK_KEEP_DISCORD).max(min_w));
+   (min_w, max_w.min(win_cap))
+}
+
+/// Computes the right-edge workspace width to reserve for all visible
+/// expanded docked sidebars, storing it atomically and returning whether it
 /// changed.
 fn store_dock_reserve(width: f32) -> bool {
-   let sanitized = if width.is_finite() && width > 1.0 && width < 2000.0 {
+   let sanitized = if width.is_finite() && width > 1.0 && width <= DOCK_MAX_WIDTH {
       width.round()
    } else {
       0.0
@@ -250,9 +267,9 @@ fn store_dock_reserve(width: f32) -> bool {
 fn sync_dock_tracking() {
    let reserve = panels()
       .iter()
-      .rev()
-      .find(|panel| is_docked_right(panel.at) && !panel.minimized)
-      .map_or(0.0, effective_dock_width);
+      .filter(|panel| is_docked_right(panel.at) && !panel.minimized)
+      .map(effective_dock_width)
+      .fold(0.0_f32, f32::max);
    if store_dock_reserve(reserve) {
       crate::mana_theme::request_apply();
       crate::modal::refresh_workspace_and_overlays();
@@ -569,12 +586,8 @@ fn effective_dock_width(panel: &FloatingPanel) -> f32 {
       PanelWidth::Fixed(px) => px,
       PanelWidth::Standard | PanelWidth::Fit => 440.0,
    });
-   let min_w = panel.chrome.min_width.unwrap_or(DOCK_MIN_WIDTH).max(260.0);
-   let max_w = panel.chrome.max_width.unwrap_or(960.0).max(min_w);
-   let win_cap = window_size().map_or(max_w, |(w, _)| {
-      (w - DOCK_KEEP_DISCORD).max(min_w)
-   });
-   requested.clamp(min_w, max_w.min(win_cap)).round()
+   let (min_w, max_w) = dock_width_bounds(&panel.chrome);
+   requested.clamp(min_w, max_w).round()
 }
 
 /// Whether `spec` uses an internal flex-filling scroll container (`max_height == Some(0)`).
@@ -685,9 +698,9 @@ fn step_resize() -> bool {
    let Some(live) = resize.as_ref() else {
       return false;
    };
-   let pointer = phoenix_ui_desktop::pointer();
+   let pointer = live.grab.during_drag();
    let held = pointer.is_some_and(|at| at.primary_down);
-   let (panel, grab_x, start_width) = (live.panel, live.grab_x, live.start_width);
+   let (panel, grab_x, start_width) = (live.panel, live.grab.x, live.start_width);
    if !held {
       *resize = None;
    }
@@ -696,12 +709,8 @@ fn step_resize() -> bool {
       let delta_x = grab_x - at.x;
       let mut panels = panels();
       if let Some(found) = panels.iter_mut().find(|p| p.id == panel) {
-         let min_w = found.chrome.min_width.unwrap_or(DOCK_MIN_WIDTH).max(260.0);
-         let max_w = found.chrome.max_width.unwrap_or(960.0).max(min_w);
-         let win_cap = window_size().map_or(max_w, |(w, _)| {
-            (w - DOCK_KEEP_DISCORD).max(min_w)
-         });
-         found.dock_width = Some((start_width + delta_x).clamp(min_w, max_w.min(win_cap)).round());
+         let (min_w, max_w) = dock_width_bounds(&found.chrome);
+         found.dock_width = Some((start_width + delta_x).clamp(min_w, max_w).round());
       }
    }
    held
@@ -794,7 +803,7 @@ fn begin_resize(panel: u64) {
    };
    *resize_drag() = Some(ResizeDrag {
       panel,
-      grab_x: pointer.x,
+      grab: pointer,
       start_width,
    });
    crate::modal::refresh_overlays();
@@ -891,9 +900,9 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       .collect();
    let reserve = drawn
       .iter()
-      .rev()
-      .find(|panel| panel.docked_right && !panel.minimized)
-      .map_or(0.0, |panel| panel.dock_width);
+      .filter(|panel| panel.docked_right && !panel.minimized)
+      .map(|panel| panel.dock_width)
+      .fold(0.0_f32, f32::max);
    let reserve_changed = store_dock_reserve(reserve);
    let hook_changed = crate::elements::sync_dock();
    if reserve_changed || hook_changed {

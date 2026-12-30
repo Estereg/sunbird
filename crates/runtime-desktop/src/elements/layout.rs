@@ -21,7 +21,6 @@ use std::{
       Once,
       PoisonError,
       atomic::{
-         AtomicU32,
          Ordering,
       },
    },
@@ -106,7 +105,6 @@ const TITLEBAR_ID: &[u8] = b"app-title";
 /// `Option<ElementId>`'s `None`.
 const NO_ID: u8 = 0xFF;
 
-static LAST_LOGGED_RESERVE: AtomicU32 = AtomicU32::new(0);
 
 fn read_definite_px(style: &Style, field: usize) -> Option<f32> {
    let [unit, bits] = style.read::<[u32; 2]>(field)?;
@@ -470,10 +468,6 @@ unsafe fn lay_out_dock_space(window: usize, div: *mut u8, reserve: f32) {
    };
    style.length(style.at.margin[1], gpui::gpui_px(reserve));
    style.length(style.at.min_size[0], gpui::gpui_px(0.0));
-   let bits = reserve.round().to_bits();
-   if LAST_LOGGED_RESERVE.swap(bits, Ordering::Relaxed) != bits {
-      log::info!("dock workspace: app-body margin-right={reserve:.0}px");
-   }
 }
 
 /// Gives the `Div` a frame and writes its rules, as [`enter`] says.

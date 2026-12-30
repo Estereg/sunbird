@@ -1150,7 +1150,13 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
    let hitbox_behavior = found
       .as_ref()
       .ok()
-      .and_then(|(gpui, layout, _)| locate_hitbox_behavior(ix, gpui, layout));
+      .and_then(|(gpui, layout, div_into_any_raw)| {
+         let raw = Gpui {
+            div_into_any: *div_into_any_raw,
+            ..*gpui
+         };
+         locate_hitbox_behavior(ix, &raw, layout)
+      });
    let (
       Gpui {
          caller_loc,
@@ -2585,7 +2591,7 @@ fn mark_layer(b: &Builder, message: u64, marks: &[Piece]) -> Option<RawDiv> {
       s.length(s.at.padding[0], gpui_rems(MARK_TOP));
       s.float(s.at.opacity, 0.0);
    });
-   if !hover_style(&mut layer, &format!("sunbird-message-mark-{message}"), |s| {
+   if !hover_style(&mut layer, &format!("sunbird-message-mark-{}", message % 256), |s| {
       s.float(s.at.opacity, 1.0);
    }) {
       // ponytail: leaks this Div, then stops trying.

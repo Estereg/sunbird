@@ -804,6 +804,18 @@ fn check(
                   .map(|layout| format!("{layout:x?}"))
                   .map_err(Clone::clone)
             });
+            checks.report("hitbox behavior", || {
+               gpui
+                  .as_ref()
+                  .map_err(|_| "needs gpui builders".to_owned())
+                  .and_then(|gpui| {
+                     let layout = layouts
+                        .as_ref()
+                        .map_err(|_| "needs gpui layouts".to_owned())?;
+                     locate::gpui::hitbox_behavior(ix, gpui, layout)
+                  })
+                  .map(|offset| format!("+{offset:#x}"))
+            });
             checks.report("scale fade", || {
                locate::scale_fade::scale_fade(ix).map(|sf| {
                   format!(

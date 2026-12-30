@@ -559,10 +559,15 @@ fn measure_composer() -> bool {
    crate::composer::room::active() && supported()
 }
 
+/// Set when `layout::DIV` fails to attach for dock reservation, so fallback
+/// inset placement is selected and `sync()` never recurses retrying a broken
+/// hook.
+static DOCK_HOOK_FAILED: AtomicBool = AtomicBool::new(false);
+
 /// Whether this build can reserve right-edge workspace space on `app-body` so
 /// docked sidebars displace Discord's content instead of overlapping it.
 pub fn can_reserve_dock() -> bool {
-   LAYOUT_BASE.get().is_some()
+   LAYOUT_BASE.get().is_some() && !DOCK_HOOK_FAILED.load(Ordering::Acquire)
 }
 
 fn dock_reserving() -> bool {
@@ -573,7 +578,7 @@ fn dock_reserving() -> bool {
 /// right sidebar reserves workspace space (even if CSS paint rules are off).
 /// Returns whether the hook state changed.
 pub fn sync_dock() -> bool {
-   if FOUND.get().is_some() {
+   if FOUND.get().is_some() || DOCK_HOOK_FAILED.load(Ordering::Acquire) {
       return false;
    }
    let Some(base) = LAYOUT_BASE.get() else {
@@ -588,8 +593,9 @@ pub fn sync_dock() -> bool {
       },
       Ok(false) => false,
       Err(err) => {
+         DOCK_HOOK_FAILED.store(true, Ordering::Release);
          log::warn!("dock workspace: div_layout hook failed: {err}");
-         false
+         true
       },
    }
 }
@@ -648,6 +654,9 @@ fn sync(sheet: Option<&Sheet>) {
             changed.push(format!("{} {target:#x} {way}", hook.what));
          },
          Err(err) if wanted => {
+            if std::ptr::eq(hook, &layout::DIV) && dock_reserving() {
+               DOCK_HOOK_FAILED.store(true, Ordering::Release);
+            }
             off(format!("{} did not hook: {err}", hook.what));
             return sync(None);
          },

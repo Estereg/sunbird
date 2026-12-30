@@ -349,7 +349,7 @@ fn hitbox_behavior_from_setters(
          continue;
       };
       let steps = parent.steps();
-      let mut inter_reg = ret;
+      let mut inter_reg = Some(ret);
       let mut imms = HashMap::<Reg, u64>::new();
       for step in steps
          .iter()
@@ -359,11 +359,25 @@ fn hitbox_behavior_from_setters(
       {
          match step.op {
             Op::Call(_) | Op::Jump(_) | Op::Ret => break,
-            Op::Move { dst, src } if src == inter_reg => inter_reg = dst,
+            Op::Move { dst, src } => {
+               if inter_reg == Some(src) {
+                  inter_reg = Some(dst);
+               } else if inter_reg == Some(dst) {
+                  inter_reg = None;
+               }
+               if let Some(v) = imms.get(&src).copied() {
+                  imms.insert(dst, v);
+               } else {
+                  imms.remove(&dst);
+               }
+            },
             Op::Imm { reg, value } => {
+               if inter_reg == Some(reg) {
+                  inter_reg = None;
+               }
                imms.insert(reg, value);
             },
-            Op::Store { value, base, offset, size: 1 } if base == inter_reg => {
+            Op::Store { value, base, offset, size: 1 } if inter_reg == Some(base) => {
                let val = match value {
                   Value::Imm(v) => Some(v),
                   Value::Reg(r) => imms.get(&r).copied(),
@@ -379,7 +393,15 @@ fn hitbox_behavior_from_setters(
                   }
                }
             },
-            _ => {},
+            _ => {
+               if let Some(reg) = inter_reg
+                  && reg < 32
+                  && step.writes & (1u32 << reg) != 0
+               {
+                  inter_reg = None;
+               }
+               imms.retain(|&reg, _| reg >= 32 || step.writes & (1u32 << reg) == 0);
+            },
          }
       }
    }

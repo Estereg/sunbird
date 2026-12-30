@@ -144,7 +144,7 @@ pub enum Item {
 pub struct Span {
    pub item:  Item,
    pub style: Style,
-   pub link:  Option<String>,
+   pub link:  Option<std::sync::Arc<str>>,
 }
 
 /// How a line is set.
@@ -329,7 +329,7 @@ struct Inline<'a, 'o> {
 }
 
 impl Inline<'_, '_> {
-   fn text(&mut self, text: &str, style: Style, link: Option<&str>) {
+   fn text(&mut self, text: &str, style: Style, link: Option<&std::sync::Arc<str>>) {
       if text.is_empty() {
          return;
       }
@@ -339,7 +339,7 @@ impl Inline<'_, '_> {
          link: last_link,
       }) = self.out.last_mut()
          && *last_style == style
-         && last_link.as_deref() == link
+         && last_link.as_deref() == link.map(std::sync::Arc::as_ref)
       {
          last.push_str(text);
          return;
@@ -347,15 +347,15 @@ impl Inline<'_, '_> {
       self.out.push(Span {
          item: Item::Text(text.to_owned()),
          style,
-         link: link.map(str::to_owned),
+         link: link.cloned(),
       });
    }
 
-   fn item(&mut self, item: Item, style: Style, link: Option<&str>) {
+   fn item(&mut self, item: Item, style: Style, link: Option<&std::sync::Arc<str>>) {
       self.out.push(Span {
          item,
          style,
-         link: link.map(str::to_owned),
+         link: link.cloned(),
       });
    }
 
@@ -364,7 +364,7 @@ impl Inline<'_, '_> {
    }
 
    /// Parses `text[from..to]` in `style`.
-   fn scan(&mut self, from: usize, to: usize, style: Style, link: Option<&str>) {
+   fn scan(&mut self, from: usize, to: usize, style: Style, link: Option<&std::sync::Arc<str>>) {
       let text = self.text;
       // Where a search for each mark's closing last failed. One that fails
       // finds nothing from any later start either, so unmatched marks never
@@ -407,7 +407,17 @@ impl Inline<'_, '_> {
                   flush(self, at);
                   match item {
                      Token::Item(item) => self.item(item, style, link),
-                     Token::Link(url) => self.text(url, style.with(Style::LINK), Some(url)),
+                     Token::Link(url) => {
+                        let own;
+                        let target = match link {
+                           Some(inherited) => Some(inherited),
+                           None => {
+                              own = std::sync::Arc::<str>::from(url);
+                              Some(&own)
+                           },
+                        };
+                        self.text(url, style.with(Style::LINK), target);
+                     },
                   }
                   at += len;
                   plain = at;
@@ -417,7 +427,8 @@ impl Inline<'_, '_> {
             '[' => {
                if let Some((label, target, len)) = masked_link(rest) {
                   flush(self, at);
-                  self.scan(at + 1, at + 1 + label.len(), style.with(Style::LINK), Some(target));
+                  let shared = std::sync::Arc::<str>::from(target);
+                  self.scan(at + 1, at + 1 + label.len(), style.with(Style::LINK), Some(&shared));
                   at += len;
                   plain = at;
                   continue;
@@ -438,7 +449,15 @@ impl Inline<'_, '_> {
                if let Some(len) = bare_link(text, at, to) {
                   flush(self, at);
                   let url = &text[at..at + len];
-                  self.text(url, style.with(Style::LINK), Some(url));
+                  let own;
+                  let target = match link {
+                     Some(inherited) => Some(inherited),
+                     None => {
+                        own = std::sync::Arc::<str>::from(url);
+                        Some(&own)
+                     },
+                  };
+                  self.text(url, style.with(Style::LINK), target);
                   at += len;
                   plain = at;
                   continue;
@@ -976,9 +995,12 @@ fn read_channels(database: &Path, mentions: &[Mention], names: &mut Names) {
       } else if matches!(ch_type, 1 | 3)
          && let Some(rids) = val.get("recipient_ids").and_then(serde_json::Value::as_array)
       {
-         let recips: Vec<String> = rids
+         let recips = rids
             .iter()
-            .filter_map(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+            .filter_map(|v| {
+               v.as_u64()
+                  .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+            })
             .take(3)
             .filter_map(|uid| {
                rows(
@@ -990,7 +1012,7 @@ fn read_channels(database: &Path, mentions: &[Mention], names: &mut Names) {
                .first()
                .and_then(|r| text(r.first()).or_else(|| text(r.get(1))))
             })
-            .collect();
+            .collect::<Vec<String>>();
          if !recips.is_empty() {
             let dm_label = if ch_type == 1 && recips.len() == 1 {
                format!("@{}", recips[0])
@@ -1456,7 +1478,7 @@ mod tests {
       Span {
          item:  Item::Text(label.to_owned()),
          style: Style::LINK,
-         link:  Some(url.to_owned()),
+         link:  Some(std::sync::Arc::from(url)),
       }
    }
 
