@@ -464,6 +464,7 @@ unsafe fn lay_out_dock_space(window: usize, div: *mut u8, reserve: f32) {
    }
    // SAFETY: own_name returned this Div's live Interactivity.
    let Some(style) = (unsafe { base_style(interactivity) }) else {
+      crate::elements::mark_dock_failed();
       return;
    };
    style.length(style.at.margin[1], gpui::gpui_px(reserve));

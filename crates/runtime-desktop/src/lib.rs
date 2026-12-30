@@ -2964,7 +2964,9 @@ fn open_url(url: &str) -> Result<(), phoenix_ui_desktop::Error> {
 /// Opens user `id`'s profile natively inside Phoenix, off the UI thread.
 pub fn open_profile(id: u64) {
    std::thread::spawn(move || {
-      let _ = open_url(&format!("discord://-/users/{id}"));
+      if let Err(err) = open_url(&format!("discord://-/users/{id}")) {
+         log::warn!("open profile: {err}");
+      }
    });
 }
 
@@ -2975,14 +2977,18 @@ pub fn open_channel(channel_id: u64) {
       |guild_id| format!("discord://-/channels/{guild_id}/{channel_id}"),
    );
    std::thread::spawn(move || {
-      let _ = open_url(&url);
+      if let Err(err) = open_url(&url) {
+         log::warn!("open channel: {err}");
+      }
    });
 }
 
 /// Jumps to Discord server `guild_id` natively inside Phoenix.
 pub fn open_guild(guild_id: u64) {
    std::thread::spawn(move || {
-      let _ = open_url(&format!("discord://-/channels/{guild_id}"));
+      if let Err(err) = open_url(&format!("discord://-/channels/{guild_id}")) {
+         log::warn!("open guild: {err}");
+      }
    });
 }
 
@@ -2991,7 +2997,9 @@ pub fn open_guild(guild_id: u64) {
 pub fn open_external_url(url: String) {
    if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("discord://") {
       std::thread::spawn(move || {
-         let _ = open_url(&url);
+         if let Err(err) = open_url(&url) {
+            log::warn!("open external link: {err}");
+         }
       });
    }
 }

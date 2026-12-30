@@ -1181,7 +1181,16 @@ unsafe fn panel_card(panel: &Drawn, window: *mut c_void, app: *mut c_void) -> Op
          if embedded_dock {
             gpui::style_div(&mut body, |s| s.pad_xy(12.0, 10.0));
          }
-         card = gpui::push_div(card, body);
+         if has_flex_scroll(spec) {
+            card = gpui::push_div(card, body);
+         } else {
+            let mut body = crate::modal::scrollable(body, &body_id(id), body_cap(panel));
+            gpui::style_div(&mut body, |s| {
+               s.length(s.at.min_size[1], gpui_px(0.0));
+               s.float(s.at.flex_shrink, 1.0);
+            });
+            card = gpui::push_div(card, body);
+         }
       } else {
          // Every panel's body takes the wheel where the pointer is over it, while
          // the card's occluding hitbox stops scroll and hover from reaching

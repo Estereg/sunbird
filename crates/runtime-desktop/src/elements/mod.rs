@@ -570,6 +570,14 @@ pub fn can_reserve_dock() -> bool {
    LAYOUT_BASE.get().is_some() && !DOCK_HOOK_FAILED.load(Ordering::Acquire)
 }
 
+/// Records that workspace dock reservation cannot write `app-body`'s style on
+/// this build, switching docked panels to inset fallback placement.
+pub(crate) fn mark_dock_failed() {
+   if !DOCK_HOOK_FAILED.swap(true, Ordering::AcqRel) {
+      crate::modal::refresh_overlays();
+   }
+}
+
 fn dock_reserving() -> bool {
    can_reserve_dock() && crate::floating_panels::dock_reserve_width().is_some()
 }

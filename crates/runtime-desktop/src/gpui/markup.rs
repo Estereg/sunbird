@@ -291,8 +291,7 @@ impl Painter<'_> {
                   && !single.style.has(Marks::SPOILER)
                {
                   let span_look = look.marked(single.style, &self.palette);
-                  let wrap = text.chars().count() > 48;
-                  if let Some(mut piece) = self.text(text, &span_look, wrap) {
+                  if let Some(mut piece) = self.text(text, &span_look, true) {
                      self.link_box(&mut piece, idx, (at, n));
                      row = b.push_div(row, piece);
                   }
@@ -387,7 +386,7 @@ impl Painter<'_> {
             }
          },
          Item::Text(text) if spoiler.is_some() || in_link => {
-            let wrap = in_link && spoiler.is_none() && text.chars().count() > 48;
+            let wrap = in_link && spoiler.is_none();
             pieces.extend(self.text(text, &look, wrap));
          },
          Item::Text(text) => {
@@ -725,7 +724,7 @@ fn lookup_link_url(index: usize) -> Option<String> {
 /// Rust ABI like the `Fn::call` slot it fills, see `gpui::element_press`.
 unsafe fn link_press(
    data: *const u8,
-   _event: *mut u8,
+   event: *mut u8,
    phase: u8,
    hitbox: *const c_void,
    window: *const c_void,
@@ -733,6 +732,7 @@ unsafe fn link_press(
 ) {
    let _ = std::panic::catch_unwind(|| {
       if phase == crate::modal::PHASE_BUBBLE
+         && crate::double_click::primary_press(event.cast())
          && crate::modal::hovered(hitbox, window)
          && let Some(url) = lookup_link_url(data.addr())
       {
@@ -744,14 +744,17 @@ unsafe fn link_press(
 /// Rust ABI like the `Fn::call` slot it fills, see `gpui::element_press`.
 unsafe fn channel_press(
    data: *const u8,
-   _event: *mut u8,
+   event: *mut u8,
    phase: u8,
    hitbox: *const c_void,
    window: *const c_void,
    _app: *mut u8,
 ) {
    let _ = std::panic::catch_unwind(|| {
-      if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
+      if phase == crate::modal::PHASE_BUBBLE
+         && crate::double_click::primary_press(event.cast())
+         && crate::modal::hovered(hitbox, window)
+      {
          crate::open_channel(data.addr() as u64);
       }
    });

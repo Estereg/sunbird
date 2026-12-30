@@ -557,16 +557,39 @@ pub fn is_link(text: &str) -> bool {
    len == Some(text.len())
 }
 
-/// `[label](https://...)`: its label, target URL and length.
+/// `[label](https://...)` or `[label](<https://...>)`: its label, target URL
+/// and length, preserving balanced parentheses in the target.
 fn masked_link(text: &str) -> Option<(&str, &str, usize)> {
    let close = text.find("](")?;
    let label = &text[1..close];
    if label.is_empty() || label.contains(['\n', '[']) {
       return None;
    }
-   let url = &text[close + 2..];
-   let end = url.find(')')?;
-   let target = url[..end].trim_matches(|c| c == '<' || c == '>');
+   let rest = &text[close + 2..];
+   let (target, consumed) = if let Some(inner) = rest.strip_prefix('<') {
+      let gt = inner.find('>')?;
+      let after = &inner[gt + 1..];
+      if !after.starts_with(')') {
+         return None;
+      }
+      (&inner[..gt], 1 + gt + 2)
+   } else {
+      let mut depth = 0usize;
+      let mut end = None;
+      for (i, ch) in rest.char_indices() {
+         match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+               end = Some(i);
+               break;
+            },
+            ')' => depth -= 1,
+            _ => {},
+         }
+      }
+      let end = end?;
+      (&rest[..end], end + 1)
+   };
    if !(target.starts_with("https://")
       || target.starts_with("http://")
       || target.starts_with("discord://"))
@@ -574,11 +597,12 @@ fn masked_link(text: &str) -> Option<(&str, &str, usize)> {
    {
       return None;
    }
-   Some((label, target, close + 2 + end + 1))
+   Some((label, target, close + 2 + consumed))
 }
 
 /// The length of a bare `http(s)://` link at `at`, which must start a word,
-/// without the punctuation that usually ends a sentence after it.
+/// without the punctuation that usually ends a sentence after it, while
+/// preserving balanced parentheses inside the URL.
 fn bare_link(text: &str, at: usize, to: usize) -> Option<usize> {
    let rest = &text[at..to];
    let scheme = if rest.starts_with("https://") {
@@ -592,7 +616,21 @@ fn bare_link(text: &str, at: usize, to: usize) -> Option<usize> {
       return None;
    }
    let end = rest.find(|c: char| c.is_whitespace() || c == '<').unwrap_or(rest.len());
-   let len = rest[..end].trim_end_matches(['.', ',', ':', ';', '!', '?', ')', '"', '\'']).len();
+   let mut slice = &rest[..end];
+   loop {
+      let trimmed = slice.trim_end_matches(['.', ',', ':', ';', '!', '?', '"', '\'']);
+      if let Some(without_paren) = trimmed.strip_suffix(')') {
+         let opens = without_paren.bytes().filter(|&b| b == b'(').count();
+         let closes = without_paren.bytes().filter(|&b| b == b')').count();
+         if closes >= opens {
+            slice = without_paren;
+            continue;
+         }
+      }
+      slice = trimmed;
+      break;
+   }
+   let len = slice.len();
    (len > scheme).then_some(len)
 }
 
