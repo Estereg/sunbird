@@ -3489,7 +3489,11 @@ impl ui::HostNode for Guest {
       let Ok(tree) = self.tree(&node) else {
          return;
       };
-      lock(&tree).typed = Some(text);
+      {
+         let mut data = lock(&tree);
+         data.typed = Some(text);
+         data.input_rev = data.input_rev.wrapping_add(1);
+      }
       pages::redraw(&tree);
    }
 
