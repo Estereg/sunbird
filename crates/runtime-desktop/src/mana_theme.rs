@@ -294,6 +294,9 @@ struct ThemeState {
    /// handed to Discord via tag 0. Slots are allocated once and never move.
    color_ring:          Vec<Box<[u64]>>,
    ring_next:           usize,
+   /// Ring slot currently referenced by the installed global `ManaTheme`, so
+   /// per-window theme publications never overwrite the live global palette.
+   global_color_slot:   Option<usize>,
    /// Last `--radius-scale` bit pattern flushed on the UI thread, so
    /// radius-only edits still trigger a GPUI window refresh.
    flushed_radius_bits: u32,
@@ -315,6 +318,7 @@ impl Default for ThemeState {
          active_mode:         ThemeMode::Dark,
          color_ring:          Vec::new(),
          ring_next:           0,
+         global_color_slot:   None,
          flushed_radius_bits: f32::NAN.to_bits(),
          repaint:             false,
       }
@@ -1476,7 +1480,7 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          for word in &mut nudged.words {
             *word ^= 0x0000_0001_0000_0001;
          }
-         let theme = make_patched_theme(hooks, &mut state, &base_raw, &nudged);
+         let theme = make_patched_theme(hooks, &mut state, &base_raw, &nudged, true);
          state.flushed_radius_bits = radius_bits;
          state.repaint = false;
          state.installed = InstalledTheme::Sunbird;
@@ -1486,14 +1490,14 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          return install_theme(hooks, app, theme);
       }
       let patched = if hits > 0 {
-         make_patched_theme(hooks, &mut state, &base_raw, &colors)
+         make_patched_theme(hooks, &mut state, &base_raw, &colors, true)
       } else if input_synced {
          let orig_grad = base.orig_gradient_tag;
-         make_synced_native_theme(hooks, &mut state, &base_raw, &colors, orig_grad)
+         make_synced_native_theme(hooks, &mut state, &base_raw, &colors, orig_grad, true)
       } else {
          let orig_grad = base.orig_gradient_tag;
          let orig_static = base.orig_static_colors_ptr;
-         make_restored_theme(hooks, &mut state, &base_raw, &colors, orig_grad, orig_static)
+         make_restored_theme(hooks, &mut state, &base_raw, &colors, orig_grad, orig_static, true)
       };
       refresh_palette_cache(hooks, &colors);
       state.flushed_radius_bits = radius_bits;
@@ -1624,9 +1628,9 @@ fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
    let incoming_grad = incoming[hooks.layout.gradient_tag];
    let mut snapshot = snapshot_base_raw(hooks, incoming);
    let patched = if hits > 0 {
-      make_patched_theme(hooks, &mut state, &snapshot, &table)
+      make_patched_theme(hooks, &mut state, &snapshot, &table, false)
    } else {
-      make_synced_native_theme(hooks, &mut state, &snapshot, &table, incoming_grad)
+      make_synced_native_theme(hooks, &mut state, &snapshot, &table, incoming_grad, false)
    };
    drop(state);
    // SAFETY: `snapshot` owns the `ThemeRef` and `pre_filter` counts
@@ -1762,9 +1766,16 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       sync_radius_scale(radius);
       state.repaint |= crate::elements::flush(mode) && running;
       let patched = if hits > 0 {
-         Some(make_patched_theme(hooks, &mut state, &base_raw, &colors))
+         Some(make_patched_theme(hooks, &mut state, &base_raw, &colors, true))
       } else if input_synced {
-         Some(make_synced_native_theme(hooks, &mut state, &base_raw, &colors, orig_grad))
+         Some(make_synced_native_theme(
+            hooks,
+            &mut state,
+            &base_raw,
+            &colors,
+            orig_grad,
+            true,
+         ))
       } else if own_ptr {
          Some(make_restored_theme(
             hooks,
@@ -1773,6 +1784,7 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
             &colors,
             orig_grad,
             orig_static,
+            true,
          ))
       } else {
          None
@@ -1924,9 +1936,10 @@ fn make_patched_theme(
    state: &mut ThemeState,
    base_raw: &AlignedBuf,
    colors: &AlignedBuf,
+   is_global: bool,
 ) -> AlignedBuf {
    let mut patched = clone_base_raw(hooks, base_raw);
-   let published = publish_color_table(state, colors);
+   let published = publish_color_table(state, colors, is_global);
    let bytes = patched.as_bytes_mut();
    write_u64(bytes, hooks.layout.colors_ref, 0);
    write_usize(bytes, hooks.layout.colors_ref + 8, published as usize);
@@ -1944,8 +1957,9 @@ fn make_synced_native_theme(
    base_raw: &AlignedBuf,
    colors: &AlignedBuf,
    orig_gradient_tag: u8,
+   is_global: bool,
 ) -> AlignedBuf {
-   let mut themed = make_patched_theme(hooks, state, base_raw, colors);
+   let mut themed = make_patched_theme(hooks, state, base_raw, colors, is_global);
    themed.as_bytes_mut()[hooks.layout.gradient_tag] = orig_gradient_tag;
    themed
 }
@@ -1959,11 +1973,19 @@ fn make_restored_theme(
    colors: &AlignedBuf,
    orig_gradient_tag: u8,
    orig_static_colors_ptr: Option<usize>,
+   is_global: bool,
 ) -> AlignedBuf {
    let mut restored = clone_base_raw(hooks, base_raw);
    bump_pre_filter_arc(hooks, restored.as_bytes());
-   let colors_ptr = orig_static_colors_ptr
-      .unwrap_or_else(|| publish_color_table(state, colors) as usize);
+   let colors_ptr = match orig_static_colors_ptr {
+      Some(ptr) => {
+         if is_global {
+            state.global_color_slot = None;
+         }
+         ptr
+      },
+      None => publish_color_table(state, colors, is_global) as usize,
+   };
    let bytes = restored.as_bytes_mut();
    write_u64(bytes, hooks.layout.colors_ref, 0);
    write_usize(bytes, hooks.layout.colors_ref + 8, colors_ptr);
@@ -1974,12 +1996,19 @@ fn make_restored_theme(
 /// Copies `table` into the next slot of `state.color_ring`, allocating up to
 /// [`COLOR_RING_SLOTS`] stable 8-byte-aligned heap buffers once and reusing
 /// them round-robin so every `set_global` receives a distinct pointer with
-/// zero unbounded heap leak.
-fn publish_color_table(state: &mut ThemeState, table: &AlignedBuf) -> *const u8 {
+/// zero unbounded heap leak. Window publications skip the slot currently
+/// referenced by the installed global theme.
+fn publish_color_table(state: &mut ThemeState, table: &AlignedBuf, is_global: bool) -> *const u8 {
    let words_len = table.words.len();
-   let slot_idx = state.ring_next;
+   let mut slot_idx = state.ring_next;
+   if !is_global && state.global_color_slot == Some(slot_idx) {
+      slot_idx = (slot_idx + 1) % COLOR_RING_SLOTS;
+   }
    state.ring_next = (slot_idx + 1) % COLOR_RING_SLOTS;
-   if slot_idx >= state.color_ring.len() {
+   if is_global {
+      state.global_color_slot = Some(slot_idx);
+   }
+   while state.color_ring.len() <= slot_idx {
       state
          .color_ring
          .push(vec![0u64; words_len].into_boxed_slice());

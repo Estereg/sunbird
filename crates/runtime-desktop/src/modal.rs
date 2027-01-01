@@ -2611,9 +2611,9 @@ pub unsafe fn handle_panel_input_enter(
    };
    let matched = {
       let fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
-      fields.values().find_map(|field| {
+      fields.iter().find_map(|(key, field)| {
          let on_submit = field.on_submit.as_ref()?;
-         if !field.multiline {
+         if !field.multiline || crate::floating_panels::is_minimized_field_key(key) {
             return None;
          }
          // SAFETY: `app` is live and `field.entity` is a hosted page field.
@@ -6169,37 +6169,7 @@ impl Tree<'_> {
             step,
             low,
             high,
-         } => {
-            let scale = crate::slider::Scale {
-               min:  *min,
-               max:  *max,
-               step: *step,
-            };
-            let on_event = Arc::clone(self.on_event);
-            let key = node.key;
-            let on_slide: crate::slider::OnSlide = Arc::new(move |low, high| {
-               on_event(PageEvent::Dragged {
-                  node: key,
-                  low,
-                  high,
-                  scale: scale.bits(),
-               });
-            });
-            slider_row(&SliderRow {
-               page: self.page,
-               section: self.section,
-               node: key,
-               title: None,
-               readout: None,
-               values: (*low, *high),
-               shape: scale.shape(true),
-               scale,
-               // The body's width in pixels, so a drag maps to exactly what
-               // was drawn whatever the parent does.
-               width:    BodyWidth::Fitted(self.width.px()),
-               on_slide: &on_slide,
-            })
-         },
+         } => self.range(node, [*min, *max, *step], (*low, *high)),
          PageKind::Progress { value, label } => {
             let mut bar = gpui::hosted::progress(&self.id(node), *value, label)?;
             let mut wrap = gpui::raw_div()?;
@@ -6208,6 +6178,34 @@ impl Tree<'_> {
          },
          _ => None,
       }
+   }
+
+   fn range(&self, node: &PageNode, [min, max, step]: [f32; 3], values: (f32, f32)) -> Option<RawDiv> {
+      let scale = crate::slider::Scale { min, max, step };
+      let on_event = Arc::clone(self.on_event);
+      let key = node.key;
+      let on_slide: crate::slider::OnSlide = Arc::new(move |low, high| {
+         on_event(PageEvent::Dragged {
+            node: key,
+            low,
+            high,
+            scale: scale.bits(),
+         });
+      });
+      slider_row(&SliderRow {
+         page: self.page,
+         section: self.section,
+         node: key,
+         title: None,
+         readout: None,
+         values,
+         shape: scale.shape(true),
+         scale,
+         // The body's width in pixels, so a drag maps to exactly what
+         // was drawn whatever the parent does.
+         width:    BodyWidth::Fitted(self.width.px()),
+         on_slide: &on_slide,
+      })
    }
 
    fn picker(&self, node: &PageNode, color: u32, revision: u64) -> Option<RawDiv> {

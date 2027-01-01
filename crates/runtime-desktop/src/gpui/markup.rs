@@ -304,19 +304,19 @@ impl Painter<'_> {
                   });
                   for (offset, span) in group.iter().enumerate() {
                      link_group =
-                        self.span(prepared, span, &look, jumbo, (at, n + offset), true, link_group);
+                        self.span(prepared, span, &look, jumbo, (at, n + offset, true), link_group);
                   }
                   self.link_box(&mut link_group, idx, (at, n));
                   row = b.push_div(row, link_group);
                }
             } else {
                for (offset, span) in line.spans[n..end].iter().enumerate() {
-                  row = self.span(prepared, span, &look, jumbo, (at, n + offset), false, row);
+                  row = self.span(prepared, span, &look, jumbo, (at, n + offset, false), row);
                }
             }
             n = end;
          } else {
-            row = self.span(prepared, &line.spans[n], &look, jumbo, (at, n), false, row);
+            row = self.span(prepared, &line.spans[n], &look, jumbo, (at, n, false), row);
             n += 1;
          }
       }
@@ -351,8 +351,7 @@ impl Painter<'_> {
       span: &Span,
       line_look: &Look,
       jumbo: bool,
-      (line, n): (usize, usize),
-      in_link: bool,
+      (line, n, in_link): (usize, usize, bool),
       mut row: RawDiv,
    ) -> RawDiv {
       let b = self.b;
@@ -686,10 +685,10 @@ const LINK_POOL_LIMIT: usize = 2048;
 static LINK_URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn scope_bucket(scope: &str) -> u8 {
-   let mut h: u32 = 2166136261;
+   let mut h: u32 = 2_166_136_261;
    for b in scope.bytes() {
       h ^= u32::from(b);
-      h = h.wrapping_mul(16777619);
+      h = h.wrapping_mul(16_777_619);
    }
    (h % 64) as u8
 }

@@ -1148,16 +1148,9 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
       .as_ref()
       .ok()
       .and_then(|(gpui, layout, _)| locate_hover_style(ix, gpui, layout));
-   let hitbox_behavior = found
-      .as_ref()
-      .ok()
-      .and_then(|(gpui, layout, div_into_any_raw)| {
-         let raw = Gpui {
-            div_into_any: *div_into_any_raw,
-            ..*gpui
-         };
-         locate_hitbox_behavior(ix, &raw, layout)
-      });
+   let hitbox_behavior = found.as_ref().ok().and_then(|(gpui, layout, raw)| {
+      locate_hitbox_behavior(ix, &Gpui { div_into_any: *raw, ..*gpui }, layout)
+   });
    let (
       Gpui {
          caller_loc,

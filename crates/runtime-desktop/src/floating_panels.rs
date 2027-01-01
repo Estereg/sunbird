@@ -241,12 +241,26 @@ fn dock_width_bounds(chrome: &Chrome) -> (f32, f32) {
       .max_width
       .unwrap_or(960.0)
       .clamp(260.0, DOCK_MAX_WIDTH);
+   let avail = window_size().map_or(max_w, |(w, _)| (w - DOCK_KEEP_DISCORD).max(260.0));
+   let upper = max_w.min(avail);
    let min_w = chrome
       .min_width
-      .unwrap_or_else(|| DOCK_MIN_WIDTH.min(max_w))
-      .clamp(260.0, max_w);
-   let win_cap = window_size().map_or(max_w, |(w, _)| (w - DOCK_KEEP_DISCORD).max(min_w));
-   (min_w, max_w.min(win_cap))
+      .unwrap_or_else(|| DOCK_MIN_WIDTH.min(upper))
+      .clamp(260.0, upper);
+   (min_w, upper)
+}
+
+/// Whether `field_key` belongs to a currently minimized panel so keyboard
+/// handlers do not submit hidden composers.
+pub fn is_minimized_field_key(field_key: &str) -> bool {
+   let Some(rest) = field_key.strip_prefix("sunbird-panel-") else {
+      return false;
+   };
+   let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+   let Ok(id) = rest[..digits_len].parse::<u64>() else {
+      return false;
+   };
+   panels().iter().any(|p| p.id == id && p.minimized)
 }
 
 /// Computes the right-edge workspace width to reserve for all visible
@@ -1390,14 +1404,17 @@ static MINIMIZE_VTBL: RcFnVtbl = RcFnVtbl::zst(minimize_press as *const c_void);
 
 unsafe fn resize_press(
    data: *const u8,
-   _event: *mut u8,
+   event: *mut u8,
    phase: u8,
    hitbox: *const c_void,
    window: *const c_void,
    _app: *mut u8,
 ) {
    let _ = std::panic::catch_unwind(|| {
-      if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
+      if phase == crate::modal::PHASE_BUBBLE
+         && crate::double_click::primary_press(event.cast())
+         && crate::modal::hovered(hitbox, window)
+      {
          CONTROL_PRESS.store(true, Ordering::Relaxed);
          begin_resize(data as u64);
       }

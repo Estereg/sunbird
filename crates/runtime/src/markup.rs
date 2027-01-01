@@ -363,6 +363,16 @@ impl Inline<'_, '_> {
       self.scan(0, self.text.len(), style, None);
    }
 
+   /// Emits `url` with [`Style::LINK`], inheriting an outer link target when present.
+   fn link_text(&mut self, url: &str, style: Style, link: Option<&std::sync::Arc<str>>) {
+      if let Some(inherited) = link {
+         self.text(url, style.with(Style::LINK), Some(inherited));
+      } else {
+         let own = std::sync::Arc::<str>::from(url);
+         self.text(url, style.with(Style::LINK), Some(&own));
+      }
+   }
+
    /// Parses `text[from..to]` in `style`.
    fn scan(&mut self, from: usize, to: usize, style: Style, link: Option<&std::sync::Arc<str>>) {
       let text = self.text;
@@ -407,17 +417,7 @@ impl Inline<'_, '_> {
                   flush(self, at);
                   match item {
                      Token::Item(item) => self.item(item, style, link),
-                     Token::Link(url) => {
-                        let own;
-                        let target = match link {
-                           Some(inherited) => Some(inherited),
-                           None => {
-                              own = std::sync::Arc::<str>::from(url);
-                              Some(&own)
-                           },
-                        };
-                        self.text(url, style.with(Style::LINK), target);
-                     },
+                     Token::Link(url) => self.link_text(url, style, link),
                   }
                   at += len;
                   plain = at;
@@ -448,16 +448,7 @@ impl Inline<'_, '_> {
             'h' => {
                if let Some(len) = bare_link(text, at, to) {
                   flush(self, at);
-                  let url = &text[at..at + len];
-                  let own;
-                  let target = match link {
-                     Some(inherited) => Some(inherited),
-                     None => {
-                        own = std::sync::Arc::<str>::from(url);
-                        Some(&own)
-                     },
-                  };
-                  self.text(url, style.with(Style::LINK), target);
+                  self.link_text(&text[at..at + len], style, link);
                   at += len;
                   plain = at;
                   continue;
@@ -617,15 +608,16 @@ fn bare_link(text: &str, at: usize, to: usize) -> Option<usize> {
    }
    let end = rest.find(|c: char| c.is_whitespace() || c == '<').unwrap_or(rest.len());
    let mut slice = &rest[..end];
+   let opens = slice.bytes().filter(|&b| b == b'(').count();
+   let mut closes = slice.bytes().filter(|&b| b == b')').count();
    loop {
       let trimmed = slice.trim_end_matches(['.', ',', ':', ';', '!', '?', '"', '\'']);
-      if let Some(without_paren) = trimmed.strip_suffix(')') {
-         let opens = without_paren.bytes().filter(|&b| b == b'(').count();
-         let closes = without_paren.bytes().filter(|&b| b == b')').count();
-         if closes >= opens {
-            slice = without_paren;
-            continue;
-         }
+      if let Some(without_paren) = trimmed.strip_suffix(')')
+         && closes > opens
+      {
+         closes -= 1;
+         slice = without_paren;
+         continue;
       }
       slice = trimmed;
       break;

@@ -573,7 +573,7 @@ pub fn can_reserve_dock() -> bool {
 
 /// Records that workspace dock reservation cannot write `app-body`'s style on
 /// this build, switching docked panels to inset fallback placement.
-pub(crate) fn mark_dock_failed() {
+pub fn mark_dock_failed() {
    if !DOCK_HOOK_FAILED.swap(true, Ordering::AcqRel) {
       crate::modal::refresh_overlays();
    }
@@ -584,10 +584,11 @@ fn dock_reserving() -> bool {
 }
 
 /// Ensures `Div::request_layout` is hooked on the UI thread whenever a docked
-/// right sidebar reserves workspace space (even if CSS paint rules are off).
+/// right sidebar reserves workspace space (even if CSS paint rules are off),
+/// and detaches it once reservation is no longer needed or has failed.
 /// Returns whether the hook state changed.
 pub fn sync_dock() -> bool {
-   if FOUND.get().is_some() || DOCK_HOOK_FAILED.load(Ordering::Acquire) {
+   if FOUND.get().is_some() {
       return false;
    }
    let Some(base) = LAYOUT_BASE.get() else {
@@ -602,7 +603,9 @@ pub fn sync_dock() -> bool {
       },
       Ok(false) => false,
       Err(err) => {
-         DOCK_HOOK_FAILED.store(true, Ordering::Release);
+         if wanted {
+            DOCK_HOOK_FAILED.store(true, Ordering::Release);
+         }
          log::warn!("dock workspace: div_layout hook failed: {err}");
          true
       },
@@ -663,7 +666,7 @@ fn sync(sheet: Option<&Sheet>) {
             changed.push(format!("{} {target:#x} {way}", hook.what));
          },
          Err(err) if wanted => {
-            if std::ptr::eq(hook, &layout::DIV) && dock_reserving() {
+            if std::ptr::eq(hook, &raw const layout::DIV) && dock_reserving() {
                DOCK_HOOK_FAILED.store(true, Ordering::Release);
             }
             off(format!("{} did not hook: {err}", hook.what));
